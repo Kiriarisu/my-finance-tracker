@@ -1003,7 +1003,7 @@ const CAT_COLORS   = {
   Makan:'#f97316',Transportasi:'#3b82f6',Tagihan:'#ef4444',
   Hiburan:'#a855f7',Belanja:'#ec4899',Kesehatan:'#14b8a6',
   Pendidikan:'#f59e0b',Investasi:'#10b981',Bisnis:'#6366f1',
-  Gaji:'#22c55e',Bonus:'#84cc16',Freelance:'#06b6d4',Lainnya:'#94a3b8'
+  Gaji:'#22c55e',Bonus:'#84cc16',Freelance:'#06b6d4',Lainnya:'#94a3b8',Hutang:'#dc2626'
 };
 
 let currentYear  = new Date().getFullYear();
@@ -1052,6 +1052,24 @@ function loadBudgets() {
 }
 
 function saveBudgets(b) { localStorage.setItem('fintrack_budgets', JSON.stringify(b)); }
+
+/* Anggaran "Hutang" otomatis: dibuat sendiri tiap ada hutang bawaan di bulan
+   yang sedang dilihat. Tidak disimpan, tidak punya % pendapatan, dan tidak
+   dihitung dalam total alokasi anggaran. */
+const DEBT_CAT = 'Hutang';
+function getDebtBudgetEntry() {
+  if (!loadSettings().debtCarry) return null;
+  const { carryIn } = calcCarryIn(currentYear, currentMonth);
+  if (carryIn >= 0) return null;
+  return { limit: -carryIn, pct: 0, auto: true,
+           note: 'Hutang bawaan otomatis — catat pelunasan sebagai pengeluaran kategori "Hutang"' };
+}
+function getBudgetsWithDebt() {
+  const b = loadBudgets();
+  const d = getDebtBudgetEntry();
+  if (d && !b[DEBT_CAT]) return { [DEBT_CAT]: d, ...b };
+  return b;
+}
 
 function loadReminders() {
   const raw = localStorage.getItem('fintrack_reminders');
@@ -1175,7 +1193,10 @@ function renderDashboard() {
   const carryAmount   = carryIn > 0 ? carryIn : 0;     // saldo positif bawaan
   const debtAmount    = carryIn < 0 ? -carryIn : 0;    // hutang bawaan
   const effectiveInc  = income + carryAmount;
-  const effectiveExp  = expense + debtAmount;
+  const debtPaid      = txs.filter(t => t.type === 'expense' && t.category === DEBT_CAT).reduce((a, t) => a + t.amount, 0);
+  const debtRepaid    = Math.min(debtPaid, debtAmount);
+  const debtLeft      = debtAmount - debtRepaid;        // sisa hutang yang masih dikurangkan dari saldo
+  const effectiveExp  = expense + debtLeft;
   const effectiveBal  = effectiveInc - effectiveExp;
   const effectivePct  = effectiveInc > 0 ? ((effectiveExp / effectiveInc) * 100).toFixed(1) : 0;
 
@@ -1192,9 +1213,11 @@ function renderDashboard() {
       ? `Hutang terbawa dari ${MONTH_NAMES[pm]} ${py}`
       : `Saldo terbawa dari ${MONTH_NAMES[pm]} ${py}`;
     document.getElementById('coAmount').textContent = isDebt
-      ? `${fmt(debtAmount)} dikurangkan dari saldo bulan ini`
+      ? (debtRepaid > 0
+          ? `Total ${fmt(debtAmount)} · sudah dibayar ${fmt(debtRepaid)} · sisa ${fmt(debtLeft)}`
+          : `${fmt(debtAmount)} dikurangkan dari saldo bulan ini`)
       : `${fmt(carryAmount)} ditambahkan ke pemasukan`;
-    document.getElementById('coBadge').textContent  = isDebt ? `-${fmt(debtAmount)}` : `+${fmt(carryAmount)}`;
+    document.getElementById('coBadge').textContent  = isDebt ? (debtLeft > 0 ? `-${fmt(debtLeft)}` : 'Lunas ✅') : `+${fmt(carryAmount)}`;
   } else {
     banner.classList.add('hidden');
     banner.classList.remove('debt');
@@ -1212,7 +1235,7 @@ function renderDashboard() {
     ? `${incomeTxs.length} transaksi + saldo bawaan`
     : `${incomeTxs.length} transaksi bulan ini`;
   document.getElementById('sumIncomeSub').textContent  = incomeSub;
-  document.getElementById('sumExpenseSub').textContent = debtAmount > 0
+  document.getElementById('sumExpenseSub').textContent = debtLeft > 0
     ? `${expenseTxs.length} transaksi + hutang bawaan`
     : `${expenseTxs.length} transaksi bulan ini`;
 
@@ -1303,7 +1326,7 @@ function renderBarChart() {
 }
 
 function renderDashBudget(expenseTxs) {
-  const budgets = loadBudgets();
+  const budgets = getBudgetsWithDebt();
   const el = document.getElementById('dashBudgetList');
   if (!Object.keys(budgets).length) {
     el.innerHTML = `<div class="tx-empty" style="padding:16px">Belum ada anggaran. <button data-page="budget" style="color:var(--primary);background:none;border:none;cursor:pointer;font-weight:600">Set Anggaran ›</button></div>`;
@@ -1315,7 +1338,9 @@ function renderDashBudget(expenseTxs) {
     const spent = expenseTxs.filter(t => t.category === cat).reduce((s,t) => s+t.amount, 0);
     const usedPct  = limit > 0 ? Math.min((spent/limit)*100, 100) : 0;
     const cls      = usedPct >= 100 ? 'over' : usedPct >= 80 ? 'warn' : 'ok';
-    const incPctTag = entry.pct > 0 ? `<span class="budget-item-pct-tag">${entry.pct}% pendapatan</span>` : '';
+    const incPctTag = entry.auto
+      ? `<span class="budget-item-pct-tag">💳 otomatis · berdiri sendiri</span>`
+      : (entry.pct > 0 ? `<span class="budget-item-pct-tag">${entry.pct}% pendapatan</span>` : '');
     return `<div class="budget-item">
       <div class="budget-item-header">
         <span class="budget-item-label">${cat}${incPctTag}</span>
@@ -1391,7 +1416,7 @@ document.getElementById('btnAddIncome').addEventListener('click', () => {
  * preserving order and deduplicating.
  */
 function getExpenseCats() {
-  const budgetKeys   = Object.keys(loadBudgets());
+  const budgetKeys   = Object.keys(getBudgetsWithDebt());
   const baseWithIcon = {
     Makan: '🍜 Makan & Minum', Transportasi: '🚗 Transportasi',
     Tagihan: '💡 Tagihan',     Hiburan: '🎮 Hiburan',
@@ -1405,7 +1430,7 @@ function getExpenseCats() {
   budgetKeys.forEach(k => { if (!ordered.includes(k)) ordered.push(k); });
   return ordered.map(k => ({
     value: k,
-    label: baseWithIcon[k] || `🏷️ ${k}`,   // custom ones get a tag icon
+    label: k === DEBT_CAT ? '💳 Hutang (pelunasan)' : (baseWithIcon[k] || `🏷️ ${k}`),
     isCustom: !baseWithIcon[k],
     hasBudget: budgetKeys.includes(k),
   }));
@@ -1447,7 +1472,7 @@ function renderExpensePage() {
   rebuildExpenseCategorySelect();   // sync categories from budget
   const txs     = getMonthTx(currentYear, currentMonth).filter(t => t.type === 'expense');
   const total   = txs.reduce((s,t) => s+t.amount, 0);
-  const budgets = loadBudgets();
+  const budgets = getBudgetsWithDebt();
   document.getElementById('expenseTotalDisplay').textContent = fmt(total);
 
   // Pre-compute spent per category for budget badges
@@ -1492,7 +1517,7 @@ document.getElementById('btnAddExpense').addEventListener('click', () => {
   saveMonth(currentYear, currentMonth, data);
 
   // ── Budget link: deduct & show remaining ──
-  const budgets = loadBudgets();
+  const budgets = getBudgetsWithDebt();
   if (budgets[cat]) {
     const entry     = budgets[cat];
     const limit     = entry.limit || 0;
@@ -1775,18 +1800,19 @@ function syncLimitHint(limV, inc) {
 }
 
 function renderBudgetPage() {
-  const budgets    = loadBudgets();
+  const userBudgets = loadBudgets();               // tanpa anggaran hutang otomatis
+  const budgets    = getBudgetsWithDebt();
   const expenseTxs = getMonthTx(currentYear, currentMonth).filter(t => t.type === 'expense');
   const totalInc   = getMonthIncome();
   const el         = document.getElementById('fullBudgetList');
 
   // Update income banner
   document.getElementById('budgetIncomeValue').textContent = fmt(totalInc);
-  const totalAllocated = Object.values(budgets).reduce((s, e) => s + (e.limit || 0), 0);
+  const totalAllocated = Object.values(userBudgets).reduce((s, e) => s + (e.limit || 0), 0);
   const allocPct       = totalInc > 0 ? (totalAllocated / totalInc * 100).toFixed(1) : 0;
   document.getElementById('budgetAllocated').textContent   = `${allocPct}% dialokasikan`;
   document.getElementById('budgetTotalAllocLabel').textContent =
-    Object.keys(budgets).length
+    Object.keys(userBudgets).length
       ? `Total dialokasikan: ${fmt(totalAllocated)} / ${fmt(totalInc)}`
       : '';
 
@@ -1803,7 +1829,9 @@ function renderBudgetPage() {
     const usedPct  = limit > 0 ? Math.min((spent/limit)*100, 100) : 0;
     const cls      = usedPct >= 100 ? 'over' : usedPct >= 80 ? 'warn' : 'ok';
     const spendColor = usedPct >= 100 ? 'var(--expense)' : usedPct >= 80 ? 'var(--warning)' : 'var(--income)';
-    const incTag   = incPct > 0
+    const incTag   = entry.auto
+      ? `<span class="budget-item-pct-tag">💳 otomatis · berdiri sendiri</span>`
+      : incPct > 0
       ? `<span class="budget-item-pct-tag">${incPct}% pendapatan</span>`
       : (totalInc > 0 && limit > 0 ? `<span class="budget-item-pct-tag">${(limit/totalInc*100).toFixed(1)}% pendapatan</span>` : '');
     return `<div class="budget-item">
@@ -1814,7 +1842,7 @@ function renderBudgetPage() {
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <span class="budget-item-amount"><span style="color:${spendColor}">${fmt(spent)}</span> / ${fmt(limit)}</span>
-          <button onclick="deleteBudget('${cat}')" class="reminder-del" title="Hapus anggaran">🗑</button>
+          ${entry.auto ? '' : `<button onclick="deleteBudget('${cat}')" class="reminder-del" title="Hapus anggaran">🗑</button>`}
         </div>
       </div>
       <div class="budget-bar-track"><div class="budget-bar-fill ${cls}" style="width:${usedPct}%"></div></div>
@@ -1977,8 +2005,12 @@ function calcCarryIn(y, m, opts) {
   const start = Math.max(earliest, target - 120);   // batas 10 tahun ke belakang
   let carry = 0, end = 0;
   for (let i = start; i < target; i++) {
-    const { income, expense } = calcSummary(getMonthTx(Math.floor(i / 12), i % 12));
-    end   = carry + income - expense;
+    const txs = getMonthTx(Math.floor(i / 12), i % 12);
+    const { income, expense } = calcSummary(txs);
+    // pelunasan = pengeluaran berkategori "Hutang", maksimal sebesar hutang bawaan
+    const paid = txs.filter(t => t.type === 'expense' && t.category === DEBT_CAT).reduce((a, t) => a + t.amount, 0);
+    const repay = carry < 0 ? Math.min(paid, -carry) : 0;
+    end   = carry + income - expense + repay;
     carry = (end > 0 && opts.pos) ? end : (end < 0 && opts.debt) ? end : 0;
   }
   return { carryIn: carry, prevEnd: end };
@@ -2056,6 +2088,7 @@ document.getElementById('btnSaveSettings').addEventListener('click', () => {
   s.carryOver = document.getElementById('settingCarryOver').checked;
   s.debtCarry = document.getElementById('settingDebtCarry').checked;
   saveSettings(s);
+  rebuildExpenseCategorySelect();
   showToast('Pengaturan disimpan!', 'income');
   // re-render dashboard so carry-over banner refreshes immediately
   if (getActivePage() === 'dashboard') renderDashboard();
