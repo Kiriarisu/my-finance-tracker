@@ -402,6 +402,15 @@ input,select,textarea{font-family:inherit;font-size:inherit}
   background: var(--income-lt); border-radius: 99px; padding: 3px 12px;
 }
 
+/* Debt carry-over variant */
+.carryover-banner.debt { background: linear-gradient(135deg, #fef2f2, #fffbeb); border-color: var(--expense); }
+[data-theme="dark"] .carryover-banner.debt { background: linear-gradient(135deg, #450a0a, #451a03); border-color: #ef4444; }
+.carryover-banner.debt .co-badge { color: var(--expense); background: var(--expense-lt); }
+.co-preview.debt { background: var(--expense-lt); border-color: var(--expense); }
+.co-preview.debt .co-preview-value { color: var(--expense); }
+.co-preview.ok { background: var(--surface2); border-color: var(--border); }
+.co-preview.ok .co-preview-value { color: var(--text-muted); }
+
 /* Carry-over toggle row (settings) */
 .carryover-toggle-row {
   display: flex; align-items: center; justify-content: space-between;
@@ -887,7 +896,7 @@ input,select,textarea{font-family:inherit;font-size:inherit}
       <div class="settings-section">
         <div class="settings-section-title">↩️ Saldo Bawa ke Bulan Berikutnya</div>
         <p style="font-size:.82rem;color:var(--text-muted);margin-bottom:14px">
-          Aktifkan agar sisa saldo bulan sebelumnya otomatis ditambahkan ke total pemasukan bulan berjalan di Dashboard.
+          Aktifkan agar sisa saldo (yang positif) bulan sebelumnya otomatis ditambahkan ke total pemasukan bulan berjalan di Dashboard.
         </p>
         <div class="carryover-toggle-row">
           <div class="co-toggle-info">
@@ -902,6 +911,28 @@ input,select,textarea{font-family:inherit;font-size:inherit}
         <div class="co-preview hidden" id="coPreview">
           <span class="co-preview-label">Saldo bulan lalu yang akan ditambahkan:</span>
           <span class="co-preview-value" id="coPreviewValue">Rp 0</span>
+        </div>
+      </div>
+
+      <!-- Debt carry-over setting -->
+      <div class="settings-section">
+        <div class="settings-section-title">💳 Hutang Bawa ke Bulan Berikutnya</div>
+        <p style="font-size:.82rem;color:var(--text-muted);margin-bottom:14px">
+          Aktifkan agar saldo yang minus (pengeluaran melebihi pemasukan) dibawa sebagai hutang dan otomatis mengurangi saldo bulan berikutnya. Hutang terus terbawa sampai terlunasi oleh pemasukan bulan-bulan berikutnya.
+        </p>
+        <div class="carryover-toggle-row">
+          <div class="co-toggle-info">
+            <span class="co-toggle-label" id="debtToggleLabel">Hutang bawaan: Nonaktif</span>
+            <span class="co-toggle-sub" id="debtToggleSub">Saldo minus tidak dibawa ke bulan depan</span>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="settingDebtCarry"/>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="co-preview hidden" id="debtPreview">
+          <span class="co-preview-label" id="debtPreviewLabel">Hutang bulan lalu yang akan dibawa:</span>
+          <span class="co-preview-value" id="debtPreviewValue">Rp 0</span>
         </div>
       </div>
 
@@ -1139,29 +1170,40 @@ function renderDashboard() {
   // ── Carry-over: add previous month balance if setting is on ──
   const settings      = loadSettings();
   const carryOn       = !!settings.carryOver;
-  const prevBal       = getPrevMonthBalance();
-  const carryAmount   = carryOn && prevBal > 0 ? prevBal : 0;
+  const debtOn        = !!settings.debtCarry;
+  const { carryIn }   = calcCarryIn(currentYear, currentMonth, { pos: carryOn, debt: debtOn });
+  const carryAmount   = carryIn > 0 ? carryIn : 0;     // saldo positif bawaan
+  const debtAmount    = carryIn < 0 ? -carryIn : 0;    // hutang bawaan
   const effectiveInc  = income + carryAmount;
-  const effectiveBal  = effectiveInc - expense;
-  const effectivePct  = effectiveInc > 0 ? ((expense / effectiveInc) * 100).toFixed(1) : 0;
+  const effectiveExp  = expense + debtAmount;
+  const effectiveBal  = effectiveInc - effectiveExp;
+  const effectivePct  = effectiveInc > 0 ? ((effectiveExp / effectiveInc) * 100).toFixed(1) : 0;
 
-  // Carry-over banner
+  // Carry-over banner (saldo atau hutang)
   const banner = document.getElementById('carryoverBanner');
-  if (carryOn && prevBal > 0) {
+  if (carryAmount > 0 || debtAmount > 0) {
     banner.classList.remove('hidden');
     let pm = currentMonth - 1, py = currentYear;
     if (pm < 0) { pm = 11; py--; }
-    document.getElementById('coLabel').textContent  = `Saldo terbawa dari ${MONTH_NAMES[pm]} ${py}`;
-    document.getElementById('coAmount').textContent = `${fmt(prevBal)} ditambahkan ke pemasukan`;
-    document.getElementById('coBadge').textContent  = `+${fmt(prevBal)}`;
+    const isDebt = debtAmount > 0;
+    banner.classList.toggle('debt', isDebt);
+    banner.querySelector('.co-icon').textContent = isDebt ? '💳' : '↩️';
+    document.getElementById('coLabel').textContent  = isDebt
+      ? `Hutang terbawa dari ${MONTH_NAMES[pm]} ${py}`
+      : `Saldo terbawa dari ${MONTH_NAMES[pm]} ${py}`;
+    document.getElementById('coAmount').textContent = isDebt
+      ? `${fmt(debtAmount)} dikurangkan dari saldo bulan ini`
+      : `${fmt(carryAmount)} ditambahkan ke pemasukan`;
+    document.getElementById('coBadge').textContent  = isDebt ? `-${fmt(debtAmount)}` : `+${fmt(carryAmount)}`;
   } else {
     banner.classList.add('hidden');
+    banner.classList.remove('debt');
   }
 
-  // Summary cards — show effective values when carry-over is on
+  // Summary cards — tampilkan nilai efektif (termasuk saldo / hutang bawaan)
   document.getElementById('sumIncome').textContent  = fmt(effectiveInc);
-  document.getElementById('sumExpense').textContent = fmt(expense);
-  document.getElementById('sumBalance').textContent = fmt(Math.abs(effectiveBal));
+  document.getElementById('sumExpense').textContent = fmt(effectiveExp);
+  document.getElementById('sumBalance').textContent = (effectiveBal < 0 ? '-' : '') + fmt(Math.abs(effectiveBal));
   document.getElementById('sumPct').textContent     = effectivePct + '%';
 
   const incomeTxs  = txs.filter(t => t.type === 'income');
@@ -1170,7 +1212,9 @@ function renderDashboard() {
     ? `${incomeTxs.length} transaksi + saldo bawaan`
     : `${incomeTxs.length} transaksi bulan ini`;
   document.getElementById('sumIncomeSub').textContent  = incomeSub;
-  document.getElementById('sumExpenseSub').textContent = `${expenseTxs.length} transaksi bulan ini`;
+  document.getElementById('sumExpenseSub').textContent = debtAmount > 0
+    ? `${expenseTxs.length} transaksi + hutang bawaan`
+    : `${expenseTxs.length} transaksi bulan ini`;
 
   const balanceEl   = document.getElementById('sumBalance');
   const balanceIcon = document.getElementById('sumBalanceIcon');
@@ -1184,7 +1228,7 @@ function renderDashboard() {
     balanceEl.className = 'sum-card-value negative';
     balanceIcon.className = 'sum-card-icon balance-neg';
     balanceIcon.textContent = '⚠️';
-    balanceSub.textContent = 'Keuangan defisit!';
+    balanceSub.textContent = debtOn ? 'Defisit — akan dibawa sebagai hutang bulan depan' : 'Keuangan defisit!';
   }
 
   const pctEl = document.getElementById('sumPct');
@@ -1915,52 +1959,102 @@ window.deleteReminder = function(id) {
 /* ============================================================
    SETTINGS
    ============================================================ */
+/* Hitung saldo/hutang yang terbawa MASUK ke bulan (y, m).
+   Dihitung berantai dari bulan data paling awal, sehingga hutang terus
+   terbawa sampai lunas (tidak hilang setelah satu bulan).
+   - carryIn > 0 : saldo bawaan (jika opts.pos aktif)
+   - carryIn < 0 : hutang bawaan (jika opts.debt aktif)
+   - prevEnd     : saldo akhir bulan sebelumnya (sebelum aturan bawa) */
+function calcCarryIn(y, m, opts) {
+  opts = opts || { pos: !!loadSettings().carryOver, debt: !!loadSettings().debtCarry };
+  let earliest = Infinity;
+  Object.keys(localStorage).forEach(k => {
+    const mm = k.match(/^fintrack_(\d{4})_(\d{2})$/);
+    if (mm) earliest = Math.min(earliest, +mm[1] * 12 + (+mm[2] - 1));
+  });
+  const target = y * 12 + m;
+  if (!isFinite(earliest) || target <= earliest) return { carryIn: 0, prevEnd: 0 };
+  const start = Math.max(earliest, target - 120);   // batas 10 tahun ke belakang
+  let carry = 0, end = 0;
+  for (let i = start; i < target; i++) {
+    const { income, expense } = calcSummary(getMonthTx(Math.floor(i / 12), i % 12));
+    end   = carry + income - expense;
+    carry = (end > 0 && opts.pos) ? end : (end < 0 && opts.debt) ? end : 0;
+  }
+  return { carryIn: carry, prevEnd: end };
+}
+
 function getPrevMonthBalance() {
-  let pm = currentMonth - 1, py = currentYear;
-  if (pm < 0) { pm = 11; py--; }
-  const { income, expense } = calcSummary(getMonthTx(py, pm));
-  return income - expense;
+  return calcCarryIn(currentYear, currentMonth, { pos: true, debt: true }).prevEnd;
 }
 
 function renderSettings() {
   const s = loadSettings();
   document.getElementById('settingName').value      = s.name || '';
   document.getElementById('settingCurrency').value  = s.currency || 'Rp';
-  const co = !!s.carryOver;
-  document.getElementById('settingCarryOver').checked = co;
-  updateCarryoverUI(co);
+  document.getElementById('settingCarryOver').checked = !!s.carryOver;
+  document.getElementById('settingDebtCarry').checked = !!s.debtCarry;
+  updateCarryoverUI();
 }
 
-function updateCarryoverUI(enabled) {
-  const lbl     = document.getElementById('carryoverToggleLabel');
-  const sub     = document.getElementById('carryoverToggleSub');
+function updateCarryoverUI() {
+  const posOn  = document.getElementById('settingCarryOver').checked;
+  const debtOn = document.getElementById('settingDebtCarry').checked;
+  const { carryIn, prevEnd } = calcCarryIn(currentYear, currentMonth, { pos: posOn, debt: debtOn });
+  const prevName = MONTH_NAMES[currentMonth === 0 ? 11 : currentMonth - 1];
+
+  // — Saldo bawaan —
+  const lbl = document.getElementById('carryoverToggleLabel');
+  const sub = document.getElementById('carryoverToggleSub');
   const preview = document.getElementById('coPreview');
   const preVal  = document.getElementById('coPreviewValue');
-  if (enabled) {
+  if (posOn) {
     lbl.textContent = 'Carry-over: Aktif ✅';
     lbl.style.color = 'var(--income)';
-    const bal = getPrevMonthBalance();
-    sub.textContent = `Saldo ${MONTH_NAMES[currentMonth === 0 ? 11 : currentMonth - 1]} akan ditambahkan`;
+    sub.textContent = `Saldo ${prevName} akan ditambahkan`;
     preview.classList.remove('hidden');
-    preVal.textContent = fmt(Math.max(bal, 0));
-    preVal.style.color = bal > 0 ? 'var(--income)' : 'var(--expense)';
+    preVal.textContent = fmt(Math.max(carryIn, 0));
+    preVal.style.color = carryIn > 0 ? 'var(--income)' : 'var(--text-muted)';
   } else {
     lbl.textContent = 'Carry-over: Nonaktif';
     lbl.style.color = '';
     sub.textContent = 'Saldo tiap bulan dihitung dari nol';
     preview.classList.add('hidden');
   }
+
+  // — Hutang bawaan —
+  const dLbl = document.getElementById('debtToggleLabel');
+  const dSub = document.getElementById('debtToggleSub');
+  const dPrev = document.getElementById('debtPreview');
+  const dVal  = document.getElementById('debtPreviewValue');
+  if (debtOn) {
+    dLbl.textContent = 'Hutang bawaan: Aktif ✅';
+    dLbl.style.color = 'var(--expense)';
+    dSub.textContent = `Jika ${prevName} minus, selisihnya jadi hutang bulan ini`;
+    dPrev.classList.remove('hidden', 'ok');
+    const debt = carryIn < 0 ? -carryIn : 0;
+    dPrev.classList.toggle('debt', debt > 0);
+    dPrev.classList.toggle('ok', debt === 0);
+    dVal.textContent = debt > 0 ? '-' + fmt(debt) : fmt(0);
+    document.getElementById('debtPreviewLabel').textContent = debt > 0
+      ? 'Hutang bulan lalu yang akan dibawa:' : 'Tidak ada hutang dari bulan lalu';
+  } else {
+    dLbl.textContent = 'Hutang bawaan: Nonaktif';
+    dLbl.style.color = '';
+    dSub.textContent = 'Saldo minus tidak dibawa ke bulan depan';
+    dPrev.classList.add('hidden');
+  }
 }
 
-document.getElementById('settingCarryOver').addEventListener('change', () => {
-  updateCarryoverUI(document.getElementById('settingCarryOver').checked);
-});
+document.getElementById('settingCarryOver').addEventListener('change', updateCarryoverUI);
+document.getElementById('settingDebtCarry').addEventListener('change', updateCarryoverUI);
 
 document.getElementById('btnSaveSettings').addEventListener('click', () => {
   const s = loadSettings();
   s.name      = document.getElementById('settingName').value.trim() || 'Pengguna';
   s.currency  = document.getElementById('settingCurrency').value;
   s.carryOver = document.getElementById('settingCarryOver').checked;
+  s.debtCarry = document.getElementById('settingDebtCarry').checked;
   saveSettings(s);
   showToast('Pengaturan disimpan!', 'income');
   // re-render dashboard so carry-over banner refreshes immediately
@@ -2002,10 +2096,14 @@ function exportAllCSV() {
 
 function exportMonthCSV() {
   const txs = getMonthTx(currentYear, currentMonth).sort((a,b) => a.date.localeCompare(b.date));
-  const { income, expense, balance } = calcSummary(txs);
+  const { income, expense } = calcSummary(txs);
+  const { carryIn } = calcCarryIn(currentYear, currentMonth);
   const rows = [
     ['Laporan Keuangan', `${MONTH_NAMES[currentMonth]} ${currentYear}`],
-    ['Total Pemasukan', income], ['Total Pengeluaran', expense], ['Sisa Saldo', balance],
+    ['Total Pemasukan', income], ['Total Pengeluaran', expense],
+    ...(carryIn > 0 ? [['Saldo Bawaan Bulan Lalu', carryIn]] : []),
+    ...(carryIn < 0 ? [['Hutang Bawaan Bulan Lalu', -carryIn]] : []),
+    ['Sisa Saldo', carryIn + income - expense],
     [],
     ['Tanggal','Tipe','Kategori','Keterangan','Jumlah'],
     ...txs.map(t => [t.date, t.type==='income'?'Pemasukan':'Pengeluaran', t.category, `"${(t.note||'').replace(/"/g,'""')}"`, t.amount])
